@@ -16,6 +16,7 @@ use windows::Win32::Media::Audio::{
     IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
 
 use crate::mixer::process_path;
@@ -75,7 +76,8 @@ pub fn scan(skip: &[String]) -> Vec<Seen> {
             };
             let playing = state == AudioSessionStateActive;
             let Ok(pid) = control.GetProcessId() else { continue };
-            if pid == 0 {
+            // Own process: NotNotch has an audio session too, and its window title is the app ID.
+            if pid == 0 || pid == GetCurrentProcessId() {
                 continue;
             }
             // Muted: the app is open but deliberately silent, which is not "paused".
@@ -153,6 +155,10 @@ pub fn as_track(title: &str) -> Option<String> {
     if NOT_A_TRACK.iter().any(|x| lower == *x) {
         return None;
     }
+    // A reverse-domain app ID ("io.github.author.app", "com.spotify.client") is not a track.
+    if looks_like_app_id(t) {
+        return None;
+    }
     // The bare app name is a window that shows nothing, not a track.
     if APP_NAMES.iter().any(|x| lower == *x) {
         return None;
@@ -176,6 +182,24 @@ fn strip_app_suffix(title: &str) -> String {
         }
     }
     title.to_string()
+}
+
+/// Whether a title is really an app or package ID rather than a track.
+///
+/// Covers a reverse-domain ID ("io.github.author.app", "com.spotify.client"), a dotted package
+/// name ("Microsoft.Explorer.Notification.{…}") and anything without a space that ends in `.exe`.
+/// A real track almost always has a space; these never read like one.
+fn looks_like_app_id(title: &str) -> bool {
+    if title.contains(' ') {
+        return false;
+    }
+    if title.to_lowercase().ends_with(".exe") {
+        return true;
+    }
+    // Two or more dots and no spaces: an ID. Long segments are allowed because a package ID can
+    // end in a GUID ("Microsoft.Explorer.Notification.{e6aa7acc-…}").
+    let segments: Vec<&str> = title.split('.').collect();
+    segments.len() >= 3 && segments.iter().all(|s| !s.is_empty())
 }
 
 /// Keeps the last track named per app, newest first, so the list cannot grow without end.
@@ -215,6 +239,17 @@ mod tests {
         }
         // Only the app name left after the suffix is dropped: no track.
         assert!(as_track("YouTube").is_none());
+    }
+
+    #[test]
+    fn app_ids_are_refused() {
+        // Seen live: NotNotch's own window title, shown as a "track" while nothing played.
+        assert!(as_track("io.github.latiefahmad.notnotch").is_none());
+        assert!(as_track("com.spotify.client").is_none());
+        assert!(as_track("Microsoft.Explorer.Notification.{e6aa7acc-5c6d-9989-ba12-5a6daa00f725}").is_none());
+        assert!(as_track("ytbplus.exe").is_none());
+        // A title with a space is never an app ID, dots and all.
+        assert_eq!(as_track("Mr. Brightside").unwrap(), "Mr. Brightside");
     }
 
     /// ytbplus names the track while playing and drops back to "ytbplus" when paused: the title is
